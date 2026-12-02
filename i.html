@@ -58,12 +58,47 @@
     $m = [Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF) | ConvertFrom-Json
     $info = $m.files.'SUDAOPT-Setup.exe'
 
-    Step "Скачиваю SUDAOPT $($m.version)"
+    # Скачивание с процентами и скоростью: на медленном интернете видно, что всё идёт
+    function Save-WithProgress([string]$url, [string]$path, [string]$label, [long]$expected) {
+        $req = [Net.HttpWebRequest]::Create($url)
+        $req.UserAgent = 'SUDAOPT-install'
+        $req.CachePolicy = New-Object Net.Cache.RequestCachePolicy([Net.Cache.RequestCacheLevel]::NoCacheNoStore)
+        $req.ReadWriteTimeout = 60000  # минута без единого байта — обрыв, а не вечное ожидание
+        $resp = $req.GetResponse()
+        $total = if ($resp.ContentLength -gt 0) { $resp.ContentLength } else { $expected }
+        $in = $resp.GetResponseStream()
+        $out = [IO.File]::Create($path)
+        $buf = New-Object byte[] 262144
+        $done = 0L
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $last = -1000
+        try {
+            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $out.Write($buf, 0, $n)
+                $done += $n
+                if ($clock.ElapsedMilliseconds - $last -ge 250) {
+                    $last = $clock.ElapsedMilliseconds
+                    $speed = $done / [Math]::Max($clock.Elapsed.TotalSeconds, 0.001) / 1MB
+                    $text = if ($total -gt 0) {
+                        ' {0:N1} / {1:N1} МБ  {2,3}%  {3:N1} МБ/с' -f ($done / 1MB), ($total / 1MB), [int](100 * $done / $total), $speed
+                    } else { ' {0:N1} МБ  {1:N1} МБ/с' -f ($done / 1MB), $speed }
+                    Write-Host "`r" -NoNewline
+                    Step $label
+                    Write-Host $text.PadRight(34) -NoNewline -ForegroundColor Gray
+                }
+            }
+        } finally { $out.Dispose(); $in.Dispose(); $resp.Dispose() }
+        Write-Host "`r" -NoNewline
+        Step $label
+    }
+
+    $label = "Скачиваю SUDAOPT $($m.version)"
+    Step $label
     $tmp = Join-Path $env:TEMP "SUDAOPT-Setup-$([guid]::NewGuid().ToString('N')).exe"
     try {
-        [IO.File]::WriteAllBytes($tmp, (Get-Bytes "https://github.com/$Repo/releases/download/v$($m.version)/SUDAOPT-Setup.exe"))
+        Save-WithProgress "https://github.com/$Repo/releases/download/v$($m.version)/SUDAOPT-Setup.exe" $tmp $label ([long]$info.size)
     } catch { Stop-Install "Не удалось скачать: $($_.Exception.Message)" }
-    Done ('{0:N1} МБ' -f ((Get-Item $tmp).Length / 1MB))
+    Done (('{0:N1} МБ' -f ((Get-Item $tmp).Length / 1MB)).PadRight(34))
 
     Step 'Проверяю SHA-256'
     if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLower() -ne ([string]$info.sha256).ToLower()) {
