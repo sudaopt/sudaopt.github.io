@@ -1,0 +1,87 @@
+# Первая установка SUDAOPT на чистую Windows. Запуск в PowerShell:
+#   irm sudaopt.github.io/i.ps1 | iex
+# Скрипт скачивает установщик с GitHub, проверяет подпись и SHA-256, ставит программу
+# в %LOCALAPPDATA%\Programs\SUDAOPT и добавляет команду sudaopt. Права администратора не нужны.
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+    $Repo     = 'sudaopt/sudaopt'
+    $Modulus  = 'qEMeHNcO2b5eElJUYe8cSIKGMPGN9J6+j5d5AdmRLM4o432OC5LJR0KUnAVv8vyzRwe6pjfH2amBQ9llrjnZeoch095fI55jXzAb1FapALKflqpXPPmiy4CmmMGcK5I3qMXmIwd2kCQWD6zvHm8hEDtbTiA+K54en/wy7ITvoXHVY432jM0LugCxWAqv6LTyaEEU/F0fL4kRanAHnMGbvr9nEfEYUZKCPxDUXi05CxIhw00Hu1s2Ku4jdt0ECKd/Mmm1OASy0rIs8JGZpypVN9J1+I8nxbhhnXRKeVQyXDoNg6/p3XA6xtFzTNjRBs/o6KuspSa7vYkjCuoqqZb+JBijLuzCnknaTQ0ZoRV9HFmQB1j903JqQ/lx54MDAtxefyCH5mSlgETOQRM5FB6lFa8UWstVOJjXqeAClqh9ANn3fia0a/0EXcD/rvlH7xaerWjOpRqJD2ZqhoDyd4T3u8jExKa2CD3SeF/RdCsFJze1TPbzCYJ3o9eO1x6/lmtZ'
+    $Exponent = 'AQAB'
+
+    function Step([string]$t) { Write-Host '  › ' -ForegroundColor Magenta -NoNewline; Write-Host $t.PadRight(38, '.') -NoNewline -ForegroundColor Gray }
+    function Done([string]$t = 'OK') { Write-Host " $t" -ForegroundColor Green }
+    function Stop-Install([string]$t) { Write-Host " ошибка" -ForegroundColor Red; Write-Host "  $t" -ForegroundColor Red; throw $t }
+
+    function Get-Bytes([string]$url) {
+        $wc = New-Object Net.WebClient
+        $wc.Headers.Add('User-Agent', 'SUDAOPT-install')
+        # Без кэша Windows (WinINet), иначе новая версия может долго не замечаться
+        $wc.CachePolicy = New-Object Net.Cache.RequestCachePolicy([Net.Cache.RequestCacheLevel]::NoCacheNoStore)
+        try { return $wc.DownloadData($url) } finally { $wc.Dispose() }
+    }
+
+    function Get-ReleaseBase {
+        # Номер последней версии берём из GitHub API: ссылка releases/latest у GitHub
+        # кэшируется и какое-то время после выпуска может вести на прошлую версию.
+        try {
+            $api = [Text.Encoding]::UTF8.GetString((Get-Bytes "https://api.github.com/repos/$Repo/releases/latest"))
+            $tag = ($api | ConvertFrom-Json).tag_name
+            if ($tag) { return "https://github.com/$Repo/releases/download/$tag" }
+        } catch {}
+        return "https://github.com/$Repo/releases/latest/download"
+    }
+
+    Write-Host ''
+    Write-Host '  SUDAOPT' -ForegroundColor Magenta -NoNewline
+    Write-Host '  ·  установка' -ForegroundColor DarkGray
+    Write-Host '  ──────────────────────────────────────────────' -ForegroundColor DarkGray
+
+    Step 'Подключаюсь к GitHub'
+    try {
+        $base = Get-ReleaseBase
+        $raw = Get-Bytes "$base/manifest.json"
+        $sig = [Convert]::FromBase64String([Text.Encoding]::ASCII.GetString((Get-Bytes "$base/manifest.json.sig")).Trim())
+    } catch { Stop-Install "GitHub недоступен: $($_.Exception.Message)" }
+    Done
+
+    Step 'Проверяю подпись выпуска'
+    $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+    $p = New-Object Security.Cryptography.RSAParameters
+    $p.Modulus = [Convert]::FromBase64String($Modulus)
+    $p.Exponent = [Convert]::FromBase64String($Exponent)
+    $rsa.ImportParameters($p)
+    if (-not $rsa.VerifyData($raw, 'SHA256', $sig)) { Stop-Install 'Подпись не совпадает, установка отменена.' }
+    Done
+    $m = [Text.Encoding]::UTF8.GetString($raw).TrimStart([char]0xFEFF) | ConvertFrom-Json
+    $info = $m.files.'SUDAOPT-Setup.exe'
+
+    Step "Скачиваю SUDAOPT $($m.version)"
+    $tmp = Join-Path $env:TEMP "SUDAOPT-Setup-$([guid]::NewGuid().ToString('N')).exe"
+    try {
+        [IO.File]::WriteAllBytes($tmp, (Get-Bytes "https://github.com/$Repo/releases/download/v$($m.version)/SUDAOPT-Setup.exe"))
+    } catch { Stop-Install "Не удалось скачать: $($_.Exception.Message)" }
+    Done ('{0:N1} МБ' -f ((Get-Item $tmp).Length / 1MB))
+
+    Step 'Проверяю SHA-256'
+    if ((Get-FileHash $tmp -Algorithm SHA256).Hash.ToLower() -ne ([string]$info.sha256).ToLower()) {
+        Remove-Item $tmp -Force
+        Stop-Install 'Файл повреждён или подменён, установка отменена.'
+    }
+    Done
+
+    Step 'Устанавливаю'
+    $proc = Start-Process -FilePath $tmp -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    if ($proc.ExitCode -ne 0) { Stop-Install "Установщик завершился с кодом $($proc.ExitCode)." }
+    Done
+
+    $dir = Join-Path $env:LOCALAPPDATA 'Programs\SUDAOPT'
+    if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
+    Write-Host ''
+    Write-Host '  Готово. Теперь в любом окне CMD или PowerShell введите: ' -ForegroundColor Gray -NoNewline
+    Write-Host 'sudaopt' -ForegroundColor Magenta
+    Write-Host ''
+}
