@@ -116,7 +116,7 @@
     $dir = Join-Path $env:LOCALAPPDATA 'Programs\SUDAOPT'
     if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
     Write-Host ''
-    Write-Host '  Готово. Теперь в любом окне CMD или PowerShell введите: ' -ForegroundColor Gray -NoNewline
+    Write-Host '  Готово. SUDAOPT есть в меню «Пуск». Или введите в CMD или PowerShell: ' -ForegroundColor Gray -NoNewline
     Write-Host 'sudaopt' -ForegroundColor Magenta
     Write-Host ''
 }
